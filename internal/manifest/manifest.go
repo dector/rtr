@@ -15,10 +15,16 @@ type Manifest struct {
 	Listeners []Listener
 }
 
-// Listener maps a normalized bind address to one HTTP upstream address.
+// Listener serves one or more proxies on a normalized bind address.
 type Listener struct {
-	Bind     string
+	Bind    string
+	Proxies []Proxy
+}
+
+// Proxy forwards to an HTTP upstream, optionally filtering by hostname.
+type Proxy struct {
 	Upstream string
+	Hosts    []string
 }
 
 // Parse reads and validates a KDL manifest without opening listeners or resolving DNS.
@@ -57,19 +63,61 @@ func parseListener(node kdly.Node) (Listener, error) {
 	if err != nil {
 		return Listener{}, fmt.Errorf("at: %w", err)
 	}
-	if len(node.Children) != 1 || node.Children[0].Name != "proxy" {
-		return Listener{}, fmt.Errorf("at %s requires exactly one proxy", bind)
+	if len(node.Children) == 0 {
+		return Listener{}, fmt.Errorf("at %s requires at least one proxy", bind)
 	}
-	proxy := node.Children[0]
-	if len(proxy.Arguments) != 0 || len(proxy.Children) != 0 || len(proxy.Properties) != 1 ||
-		proxy.Properties[0].Key != "to" || proxy.Properties[0].Value.Type != kdly.ValueTypeString {
-		return Listener{}, fmt.Errorf("at %s: proxy requires only one to=host:port property", bind)
+
+	listener := Listener{Bind: bind}
+	seen := make(map[string]bool)
+	for _, child := range node.Children {
+		proxy, err := parseProxy(child)
+		if err != nil {
+			return Listener{}, fmt.Errorf("at %s: %w", bind, err)
+		}
+		if len(node.Children) > 1 && len(proxy.Hosts) == 0 {
+			return Listener{}, fmt.Errorf("at %s: an unfiltered proxy must be the only proxy on its listener", bind)
+		}
+		for _, host := range proxy.Hosts {
+			if seen[host] {
+				return Listener{}, fmt.Errorf("at %s: duplicate proxy host %q", bind, host)
+			}
+			seen[host] = true
+		}
+		listener.Proxies = append(listener.Proxies, proxy)
 	}
-	upstream, err := normalizeAddress(proxy.Properties[0].Value.Value, false)
+	return listener, nil
+}
+
+// @pure
+func parseProxy(node kdly.Node) (Proxy, error) {
+	if node.Name != "proxy" {
+		return Proxy{}, fmt.Errorf("expected proxy, got %q", node.Name)
+	}
+	if len(node.Arguments) != 0 || len(node.Properties) != 1 ||
+		node.Properties[0].Key != "to" || node.Properties[0].Value.Type != kdly.ValueTypeString {
+		return Proxy{}, fmt.Errorf("proxy requires only one to=host:port property")
+	}
+	upstream, err := normalizeAddress(node.Properties[0].Value.Value, false)
 	if err != nil {
-		return Listener{}, fmt.Errorf("at %s: proxy to: %w", bind, err)
+		return Proxy{}, fmt.Errorf("proxy to: %w", err)
 	}
-	return Listener{Bind: bind, Upstream: upstream}, nil
+
+	proxy := Proxy{Upstream: upstream}
+	for _, filter := range node.Children {
+		if filter.Name != "host" {
+			return Proxy{}, fmt.Errorf("unknown proxy filter %q", filter.Name)
+		}
+		if len(filter.Arguments) != 1 || filter.Arguments[0].Type != kdly.ValueTypeString ||
+			len(filter.Properties) != 0 || len(filter.Children) != 0 {
+			return Proxy{}, fmt.Errorf("host requires exactly one hostname and no properties or children")
+		}
+		host := filter.Arguments[0].Value
+		if !validHostname(host) {
+			return Proxy{}, fmt.Errorf("invalid proxy host %q", host)
+		}
+		proxy.Hosts = append(proxy.Hosts, strings.ToLower(host))
+	}
+	return proxy, nil
 }
 
 // @pure

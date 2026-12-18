@@ -46,14 +46,20 @@ func Run(ctx context.Context, m manifest.Manifest) error {
 		}
 		defer listener.Close()
 		proxies = append(proxies, boundProxy{listener: listener, server: &http.Server{
-			Handler:           newReverseProxy(cfg.Upstream, transport),
+			Handler:           newListenerHandler(cfg.Proxies, transport),
 			ReadHeaderTimeout: 5 * time.Second,
 		}})
 	}
 
 	serveErr := make(chan error, len(proxies))
 	for i, proxy := range proxies {
-		log.Printf("proxy listening on %s -> %s", proxy.listener.Addr(), m.Listeners[i].Upstream)
+		for _, route := range m.Listeners[i].Proxies {
+			if len(route.Hosts) == 0 {
+				log.Printf("proxy listening on %s -> %s", proxy.listener.Addr(), route.Upstream)
+			} else {
+				log.Printf("proxy listening on %s for %s -> %s", proxy.listener.Addr(), strings.Join(route.Hosts, ", "), route.Upstream)
+			}
+		}
 		go func() {
 			serveErr <- fmt.Errorf("serve proxy on %s: %w", proxy.listener.Addr(), proxy.server.Serve(proxy.listener))
 		}()
@@ -66,6 +72,32 @@ func Run(ctx context.Context, m manifest.Manifest) error {
 	}
 	log.Print("shutting down HTTP proxies")
 	return errors.Join(err, shutdownProxies(proxies))
+}
+
+// @pure
+func newListenerHandler(proxies []manifest.Proxy, transport http.RoundTripper) http.Handler {
+	if len(proxies) == 1 && len(proxies[0].Hosts) == 0 {
+		return newReverseProxy(proxies[0].Upstream, transport)
+	}
+
+	byHost := make(map[string]*httputil.ReverseProxy)
+	for _, cfg := range proxies {
+		proxy := newReverseProxy(cfg.Upstream, transport)
+		for _, host := range cfg.Hosts {
+			byHost[host] = proxy
+		}
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host := r.Host
+		if name, _, err := net.SplitHostPort(host); err == nil {
+			host = name
+		}
+		if proxy := byHost[strings.ToLower(host)]; proxy != nil {
+			proxy.ServeHTTP(w, r)
+			return
+		}
+		http.NotFound(w, r)
+	})
 }
 
 // @pure
