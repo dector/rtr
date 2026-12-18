@@ -13,18 +13,25 @@ import (
 // Manifest describes the HTTP listeners and their upstreams.
 type Manifest struct {
 	Listeners []Listener
+	Admin     Admin
+}
+
+// Admin configures the optional loopback management server.
+type Admin struct {
+	Enabled bool
+	Port    int
 }
 
 // Listener serves one or more proxies on a normalized bind address.
 type Listener struct {
-	Bind    string
-	Proxies []Proxy
+	Bind    string  `json:"bind"`
+	Proxies []Proxy `json:"proxies"`
 }
 
 // Proxy forwards to an HTTP upstream, optionally filtering by hostname.
 type Proxy struct {
-	Upstream string
-	Hosts    []string
+	Upstream string   `json:"to"`
+	Hosts    []string `json:"hosts,omitempty"`
 }
 
 // Parse reads and validates a KDL manifest without opening listeners or resolving DNS.
@@ -37,7 +44,19 @@ func Parse(input string) (Manifest, error) {
 
 	var m Manifest
 	seen := make(map[string]bool)
+	adminSeen := false
 	for i, node := range doc.Nodes {
+		if node.Name == "admin" {
+			if adminSeen {
+				return Manifest{}, fmt.Errorf("manifest node %d: duplicate admin node", i+1)
+			}
+			m.Admin, err = parseAdmin(node)
+			if err != nil {
+				return Manifest{}, fmt.Errorf("manifest node %d: %w", i+1, err)
+			}
+			adminSeen = true
+			continue
+		}
 		listener, err := parseListener(node)
 		if err != nil {
 			return Manifest{}, fmt.Errorf("manifest node %d: %w", i+1, err)
@@ -52,6 +71,37 @@ func Parse(input string) (Manifest, error) {
 }
 
 // @pure
+func parseAdmin(node kdly.Node) (Admin, error) {
+	if len(node.Arguments) != 0 || len(node.Children) != 0 {
+		return Admin{}, fmt.Errorf("admin accepts only on and port properties")
+	}
+	var cfg Admin
+	seenOn := false
+	for _, prop := range node.Properties {
+		switch prop.Key {
+		case "on":
+			if seenOn || prop.Value.Type != kdly.ValueTypeBoolean {
+				return Admin{}, fmt.Errorf("admin requires one boolean on property")
+			}
+			seenOn = true
+			cfg.Enabled = prop.Value.Value == "true"
+		case "port":
+			port, err := strconv.ParseUint(prop.Value.Value, 10, 16)
+			if cfg.Port != 0 || prop.Value.Type != kdly.ValueTypeNumber || err != nil || port == 0 {
+				return Admin{}, fmt.Errorf("admin port must be a single integer between 1 and 65535")
+			}
+			cfg.Port = int(port)
+		default:
+			return Admin{}, fmt.Errorf("unknown admin property %q", prop.Key)
+		}
+	}
+	if !seenOn || (cfg.Enabled && cfg.Port == 0) {
+		return Admin{}, fmt.Errorf("admin requires on and, when enabled, port")
+	}
+	return cfg, nil
+}
+
+// @pure
 func parseListener(node kdly.Node) (Listener, error) {
 	if node.Name != "at" {
 		return Listener{}, fmt.Errorf("expected at block, got %q", node.Name)
@@ -59,31 +109,51 @@ func parseListener(node kdly.Node) (Listener, error) {
 	if len(node.Arguments) != 1 || node.Arguments[0].Type != kdly.ValueTypeString || len(node.Properties) != 0 {
 		return Listener{}, fmt.Errorf("at requires one bind address and no properties")
 	}
-	bind, err := normalizeAddress(node.Arguments[0].Value, true)
-	if err != nil {
-		return Listener{}, fmt.Errorf("at: %w", err)
-	}
-	if len(node.Children) == 0 {
-		return Listener{}, fmt.Errorf("at %s requires at least one proxy", bind)
-	}
-
-	listener := Listener{Bind: bind}
-	seen := make(map[string]bool)
+	listener := Listener{Bind: node.Arguments[0].Value}
 	for _, child := range node.Children {
 		proxy, err := parseProxy(child)
 		if err != nil {
-			return Listener{}, fmt.Errorf("at %s: %w", bind, err)
+			return Listener{}, fmt.Errorf("at %s: %w", listener.Bind, err)
 		}
-		if len(node.Children) > 1 && len(proxy.Hosts) == 0 {
+		listener.Proxies = append(listener.Proxies, proxy)
+	}
+	return NormalizeListener(listener)
+}
+
+// NormalizeListener validates and normalizes a binding without modifying the input.
+// @pure
+func NormalizeListener(cfg Listener) (Listener, error) {
+	bind, err := normalizeAddress(cfg.Bind, true)
+	if err != nil {
+		return Listener{}, fmt.Errorf("at: %w", err)
+	}
+	if len(cfg.Proxies) == 0 {
+		return Listener{}, fmt.Errorf("at %s requires at least one proxy", bind)
+	}
+
+	listener := Listener{Bind: bind, Proxies: make([]Proxy, 0, len(cfg.Proxies))}
+	seen := make(map[string]bool)
+	for _, proxy := range cfg.Proxies {
+		upstream, err := normalizeAddress(proxy.Upstream, false)
+		if err != nil {
+			return Listener{}, fmt.Errorf("at %s: proxy to: %w", bind, err)
+		}
+		if len(cfg.Proxies) > 1 && len(proxy.Hosts) == 0 {
 			return Listener{}, fmt.Errorf("at %s: an unfiltered proxy must be the only proxy on its listener", bind)
 		}
+		normalized := Proxy{Upstream: upstream}
 		for _, host := range proxy.Hosts {
+			if !validHostname(host) {
+				return Listener{}, fmt.Errorf("at %s: invalid proxy host %q", bind, host)
+			}
+			host = strings.ToLower(host)
 			if seen[host] {
 				return Listener{}, fmt.Errorf("at %s: duplicate proxy host %q", bind, host)
 			}
 			seen[host] = true
+			normalized.Hosts = append(normalized.Hosts, host)
 		}
-		listener.Proxies = append(listener.Proxies, proxy)
+		listener.Proxies = append(listener.Proxies, normalized)
 	}
 	return listener, nil
 }
@@ -97,12 +167,7 @@ func parseProxy(node kdly.Node) (Proxy, error) {
 		node.Properties[0].Key != "to" || node.Properties[0].Value.Type != kdly.ValueTypeString {
 		return Proxy{}, fmt.Errorf("proxy requires only one to=host:port property")
 	}
-	upstream, err := normalizeAddress(node.Properties[0].Value.Value, false)
-	if err != nil {
-		return Proxy{}, fmt.Errorf("proxy to: %w", err)
-	}
-
-	proxy := Proxy{Upstream: upstream}
+	proxy := Proxy{Upstream: node.Properties[0].Value.Value}
 	for _, filter := range node.Children {
 		if filter.Name != "host" {
 			return Proxy{}, fmt.Errorf("unknown proxy filter %q", filter.Name)
@@ -111,11 +176,7 @@ func parseProxy(node kdly.Node) (Proxy, error) {
 			len(filter.Properties) != 0 || len(filter.Children) != 0 {
 			return Proxy{}, fmt.Errorf("host requires exactly one hostname and no properties or children")
 		}
-		host := filter.Arguments[0].Value
-		if !validHostname(host) {
-			return Proxy{}, fmt.Errorf("invalid proxy host %q", host)
-		}
-		proxy.Hosts = append(proxy.Hosts, strings.ToLower(host))
+		proxy.Hosts = append(proxy.Hosts, filter.Arguments[0].Value)
 	}
 	return proxy, nil
 }

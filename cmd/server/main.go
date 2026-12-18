@@ -45,7 +45,7 @@ func serve(_ context.Context, cmd *cli.Command) error {
 		if err != nil {
 			return err
 		}
-		if len(m.Listeners) == 0 {
+		if len(m.Listeners) == 0 && !m.Admin.Enabled {
 			log.Printf("warning: manifest has no listeners: %q", path)
 			return nil
 		}

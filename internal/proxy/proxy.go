@@ -22,56 +22,22 @@ type boundProxy struct {
 	server   *http.Server
 }
 
-// Run serves the manifest's HTTP proxies until ctx is canceled or a listener fails.
+// bindProxy opens the socket without starting HTTP service.
 // @io
-func Run(ctx context.Context, m manifest.Manifest) error {
-	transport := &http.Transport{
-		DialContext:           (&net.Dialer{Timeout: 5 * time.Second}).DialContext,
-		ResponseHeaderTimeout: 30 * time.Second,
-		IdleConnTimeout:       90 * time.Second,
-		ExpectContinueTimeout: time.Second,
+func bindProxy(ctx context.Context, cfg manifest.Listener, transport http.RoundTripper) (boundProxy, error) {
+	network := "tcp"
+	if strings.HasPrefix(cfg.Bind, "0.0.0.0:") {
+		// Go may otherwise use an IPv6 dual-stack socket for an IPv4 wildcard.
+		network = "tcp4"
 	}
-	defer transport.CloseIdleConnections()
-
-	proxies := make([]boundProxy, 0, len(m.Listeners))
-	for _, cfg := range m.Listeners {
-		network := "tcp"
-		if strings.HasPrefix(cfg.Bind, "0.0.0.0:") {
-			// Go may otherwise use an IPv6 dual-stack socket for an IPv4 wildcard.
-			network = "tcp4"
-		}
-		listener, err := (&net.ListenConfig{}).Listen(ctx, network, cfg.Bind)
-		if err != nil {
-			return fmt.Errorf("bind proxy on %s: %w", cfg.Bind, err)
-		}
-		defer listener.Close()
-		proxies = append(proxies, boundProxy{listener: listener, server: &http.Server{
-			Handler:           newListenerHandler(cfg.Proxies, transport),
-			ReadHeaderTimeout: 5 * time.Second,
-		}})
+	listener, err := (&net.ListenConfig{}).Listen(ctx, network, cfg.Bind)
+	if err != nil {
+		return boundProxy{}, fmt.Errorf("bind proxy on %s: %w", cfg.Bind, err)
 	}
-
-	serveErr := make(chan error, len(proxies))
-	for i, proxy := range proxies {
-		for _, route := range m.Listeners[i].Proxies {
-			if len(route.Hosts) == 0 {
-				log.Printf("proxy listening on %s -> %s", proxy.listener.Addr(), route.Upstream)
-			} else {
-				log.Printf("proxy listening on %s for %s -> %s", proxy.listener.Addr(), strings.Join(route.Hosts, ", "), route.Upstream)
-			}
-		}
-		go func() {
-			serveErr <- fmt.Errorf("serve proxy on %s: %w", proxy.listener.Addr(), proxy.server.Serve(proxy.listener))
-		}()
-	}
-
-	var err error
-	select {
-	case err = <-serveErr:
-	case <-ctx.Done():
-	}
-	log.Print("shutting down HTTP proxies")
-	return errors.Join(err, shutdownProxies(proxies))
+	return boundProxy{listener: listener, server: &http.Server{
+		Handler:           newListenerHandler(cfg.Proxies, transport),
+		ReadHeaderTimeout: 5 * time.Second,
+	}}, nil
 }
 
 // @pure
@@ -135,12 +101,14 @@ func shutdownProxies(proxies []boundProxy) error {
 	results := make(chan error, len(proxies))
 	for _, proxy := range proxies {
 		go func() {
-			if err := proxy.server.Shutdown(ctx); err != nil {
+			err := proxy.server.Shutdown(ctx)
+			if err != nil {
 				_ = proxy.server.Close()
-				results <- fmt.Errorf("shut down proxy on %s: %w", proxy.listener.Addr(), err)
-				return
+				err = fmt.Errorf("shut down HTTP server on %s: %w", proxy.listener.Addr(), err)
 			}
-			results <- nil
+			// Also close sockets whose server never reached Serve.
+			_ = proxy.listener.Close()
+			results <- err
 		}()
 	}
 	var err error
