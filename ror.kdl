@@ -1,0 +1,5 @@
+task serve {
+    env PORT="17650"
+
+    cmd "go run ./cmd/server serve"
+}
