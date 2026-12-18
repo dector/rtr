@@ -28,9 +28,6 @@ func Parse(input string) (Manifest, error) {
 	if err != nil {
 		return Manifest{}, fmt.Errorf("parse manifest: %w", err)
 	}
-	if len(doc.Nodes) == 0 {
-		return Manifest{}, fmt.Errorf("manifest must contain at least one at block")
-	}
 
 	var m Manifest
 	seen := make(map[string]bool)
