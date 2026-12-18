@@ -63,3 +63,28 @@ func TestReverseProxyReturnsBadGatewayWhenUpstreamIsDown(t *testing.T) {
 		t.Errorf("status = %d, want %d", resp.StatusCode, http.StatusBadGateway)
 	}
 }
+
+// @io
+func TestReverseProxyReturnsGatewayTimeoutWhenUpstreamStalls(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		// Withhold response headers until the proxy cancels its request.
+		<-r.Context().Done()
+	}))
+	t.Cleanup(upstream.Close)
+
+	transport := &http.Transport{ResponseHeaderTimeout: 100 * time.Millisecond}
+	t.Cleanup(transport.CloseIdleConnections)
+	proxy := httptest.NewServer(newReverseProxy(upstream.Listener.Addr().String(), transport))
+	t.Cleanup(proxy.Close)
+
+	client := proxy.Client()
+	client.Timeout = 5 * time.Second
+	resp, err := client.Get(proxy.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusGatewayTimeout {
+		t.Errorf("status = %d, want %d", resp.StatusCode, http.StatusGatewayTimeout)
+	}
+}
