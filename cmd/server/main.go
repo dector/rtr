@@ -11,6 +11,7 @@ import (
 	"rtr/internal/app"
 	"rtr/internal/app/config"
 	"rtr/internal/manifest"
+	"rtr/internal/proxy"
 )
 
 func main() {
@@ -26,7 +27,7 @@ func main() {
 					&cli.StringFlag{
 						Name:    "manifest",
 						Aliases: []string{"m"},
-						Usage:   "Validate a manifest file and exit",
+						Usage:   "Serve HTTP proxies from a manifest file",
 					},
 				},
 			},
@@ -39,7 +40,18 @@ func main() {
 
 func serve(_ context.Context, cmd *cli.Command) error {
 	if cmd.IsSet("manifest") {
-		return validateManifest(cmd.String("manifest"))
+		path := cmd.String("manifest")
+		m, err := loadManifest(path)
+		if err != nil {
+			return err
+		}
+		if len(m.Listeners) == 0 {
+			log.Printf("warning: manifest has no listeners: %q", path)
+			return nil
+		}
+		return runWithSignals(func(ctx context.Context) error {
+			return proxy.Run(ctx, m)
+		})
 	}
 
 	cfg, err := config.Resolve()
@@ -51,20 +63,17 @@ func serve(_ context.Context, cmd *cli.Command) error {
 }
 
 // @~io
-func validateManifest(path string) error {
+func loadManifest(path string) (manifest.Manifest, error) {
 	if path == "" {
-		return fmt.Errorf("manifest path must not be empty")
+		return manifest.Manifest{}, fmt.Errorf("manifest path must not be empty")
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return fmt.Errorf("read manifest: %w", err)
+		return manifest.Manifest{}, fmt.Errorf("read manifest: %w", err)
 	}
 	m, err := manifest.Parse(string(data))
 	if err != nil {
-		return fmt.Errorf("manifest %q: %w", path, err)
+		return manifest.Manifest{}, fmt.Errorf("manifest %q: %w", path, err)
 	}
-	if len(m.Listeners) == 0 {
-		log.Printf("warning: manifest has no listeners: %q", path)
-	}
-	return nil
+	return m, nil
 }
