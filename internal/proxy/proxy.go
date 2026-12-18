@@ -117,11 +117,10 @@ func newReverseProxy(upstream string, transport http.RoundTripper) *httputil.Rev
 			}
 			r.SetXForwarded()
 		},
-		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
-			status := http.StatusBadGateway
-			var timeout net.Error
-			if errors.As(err, &timeout) && timeout.Timeout() {
-				status = http.StatusGatewayTimeout
+		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			status, reason, hint := classifyUpstreamError(err)
+			if r.Context().Err() == nil && !errors.Is(err, context.Canceled) {
+				log.Printf("proxy upstream error: upstream=%q status=%d reason=%s hint=%q", upstream, status, reason, hint)
 			}
 			http.Error(w, http.StatusText(status), status)
 		},
