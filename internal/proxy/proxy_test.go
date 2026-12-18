@@ -9,7 +9,58 @@ import (
 	"net/http/httptest"
 	"testing"
 	"time"
+
+	"rtr/internal/manifest"
 )
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+// @~io
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
+}
+
+// @~io
+func TestListenerHandlerRoutesByHost(t *testing.T) {
+	routes := []manifest.Proxy{
+		{Upstream: "app:8080", Hosts: []string{"app.example.com", "www.example.com"}},
+		{Upstream: "api:8081", Hosts: []string{"api.example.com"}},
+	}
+	for _, tt := range []struct {
+		host, wantUpstream string
+		wantStatus         int
+	}{
+		{host: "app.example.com", wantUpstream: "app:8080", wantStatus: http.StatusOK},
+		{host: "www.example.com", wantUpstream: "app:8080", wantStatus: http.StatusOK},
+		{host: "WWW.EXAMPLE.COM:8050", wantUpstream: "app:8080", wantStatus: http.StatusOK},
+		{host: "api.example.com", wantUpstream: "api:8081", wantStatus: http.StatusOK},
+		{host: "unknown.example.com", wantStatus: http.StatusNotFound},
+	} {
+		t.Run(tt.host, func(t *testing.T) {
+			var upstreams []string
+			transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				upstreams = append(upstreams, r.URL.Host)
+				return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+			})
+			handler := newListenerHandler(routes, transport)
+			req := httptest.NewRequest(http.MethodGet, "/", nil)
+			req.Host = tt.host
+			resp := httptest.NewRecorder()
+			handler.ServeHTTP(resp, req)
+
+			if resp.Code != tt.wantStatus {
+				t.Errorf("status = %d, want %d", resp.Code, tt.wantStatus)
+			}
+			if tt.wantUpstream == "" {
+				if len(upstreams) != 0 {
+					t.Errorf("contacted upstreams %v, want none", upstreams)
+				}
+			} else if len(upstreams) != 1 || upstreams[0] != tt.wantUpstream {
+				t.Errorf("contacted upstreams %v, want only %q", upstreams, tt.wantUpstream)
+			}
+		})
+	}
+}
 
 // @io
 func TestReverseProxyForwardsOriginalRequest(t *testing.T) {
