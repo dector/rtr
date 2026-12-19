@@ -49,10 +49,24 @@ Use a decimal port from `1` to `65535`. Quote IP literals; hostnames and the sho
 
 Inside a container, `localhost` means the container itself. To reach a different container, use its service name. To publish a proxy port through Docker, bind it to `*` inside the container.
 
+## Admin API
+
+Add a top-level `admin` node to enable live management:
+
+```kdl
+admin on=#true port=1234
+```
+
+The API is off by default. You can also disable it explicitly with `admin on=#false`. Only one `admin` node is allowed. `on` is required and must be a KDL boolean. When enabled, `port` is required and must be an integer from `1` to `65535`.
+
+The admin API listens separately on `127.0.0.1`, even when the manifest contains no `at` blocks. It has no authentication; do not expose it through a proxy, tunnel, or port forward.
+
+The manifest is the starting snapshot. The [Admin API](admin.md) can add and remove live bindings, including bindings from the manifest, without rewriting the file. Restarting restores the bindings in the manifest.
+
 ## Validation and startup
 
 - Invalid KDL, unknown nodes or properties, and repeated `to` properties are errors.
 - Duplicate binds are rejected after normalization. For example, `:8050` and `localhost:8050` conflict.
 - Duplicate host filters on the same listener are rejected, even if they differ only in case.
-- If any bind cannot open, no proxy starts serving. An upstream does not have to be running at startup; requests fail with `502` if it is unreachable or `504` if it times out.
-- Empty or comment-only manifests are valid. They warn and exit without opening listeners.
+- If any proxy or admin bind cannot open, startup fails before serving requests. An upstream does not have to be running at startup; requests fail with `502` if it is unreachable or `504` if it times out.
+- If there are no `at` blocks and the admin API is disabled, `rtr` warns and exits without opening listeners. Empty and comment-only manifests are valid.
