@@ -19,6 +19,7 @@ func main() {
 		Name:  "rtr",
 		Usage: "Run the rtr HTTP server",
 		Commands: []*cli.Command{
+			installCommand(),
 			{
 				Name:   "serve",
 				Usage:  "Start the HTTP server",
