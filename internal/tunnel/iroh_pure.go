@@ -6,10 +6,12 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"iter"
 	"net"
 	"net/netip"
 	"time"
 
+	"github.com/tmc/go-iroh/dns"
 	"github.com/tmc/go-iroh/iroh"
 	"github.com/tmc/go-iroh/key"
 	"github.com/tmc/go-iroh/netaddr"
@@ -19,10 +21,10 @@ import (
 )
 
 type endpoint struct {
-	local     *iroh.Endpoint
-	publisher *iroh.PkarrPublisher
-	peers     map[string]netaddr.EndpointAddr
-	services  map[string]*service
+	local       *iroh.Endpoint
+	stopPublish func()
+	peers       map[string]netaddr.EndpointAddr
+	services    map[string]*service
 }
 
 // @io
@@ -52,34 +54,74 @@ func bind(cfg manifest.Identity, seed []byte) (*endpoint, error) {
 		iroh.WithALPNs(protocol),
 		iroh.WithBindAddr(netip.AddrPortFrom(netip.IPv6Unspecified(), cfg.Port)),
 	}
+	var publisher *iroh.PkarrPublisher
 	if cfg.Public {
-		ep.publisher, err = iroh.N0PkarrPublisher(sk, nil)
+		pkarr, err := iroh.N0PkarrResolver(nil)
+		if err != nil {
+			return nil, err
+		}
+		publisher, err = iroh.N0PkarrPublisher(sk, nil)
 		if err != nil {
 			return nil, err
 		}
 		lookup := new(iroh.AddressLookupServices)
-		lookup.AddPublisher(ep.publisher)
 		lookup.AddResolver(iroh.N0DNSAddressLookup(nil))
+		lookup.AddResolver(pkarr)
 		opts = append(opts, iroh.WithAddressLookup(lookup), iroh.WithRelayMode(relay.ModeDefault()))
 	} else {
 		opts = append(opts, iroh.WithoutRelayTransports())
 	}
 	ep.local, err = iroh.Bind(context.Background(), opts...)
 	if err != nil {
-		if ep.publisher != nil {
-			ep.publisher.Close()
+		if publisher != nil {
+			publisher.Close()
 		}
 		return nil, fmt.Errorf("bind UDP port %d: %w", cfg.Port, err)
+	}
+	if publisher != nil {
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		ep.stopPublish = func() {
+			cancel()
+			<-done
+			publisher.Close()
+		}
+		go func() {
+			defer close(done)
+			// WithAddressLookup resolves peers but does not publish our endpoint.
+			watch := ep.local.HomeRelayStatus()
+			publishRelayChanges(func(yield func(netaddr.RelayURL) bool) {
+				for status := range watch.Stream(ctx) {
+					if status != nil && status.IsConnected() && !yield(status.URL) {
+						return
+					}
+				}
+			}, publisher.Publish)
+		}()
 	}
 	return ep, nil
 }
 
+// Keep the last reachable relay published during reconnects; publish a new
+// record when a different relay connects. Never publish local IP addresses.
+// @io
+func publishRelayChanges(relays iter.Seq[netaddr.RelayURL], publish func(dns.EndpointData)) {
+	var last netaddr.RelayURL
+	for url := range relays {
+		if url.IsZero() || url.Equal(last) {
+			continue
+		}
+		publish(dns.NewEndpointData(netaddr.RelayAddr{URL: url}))
+		last = url
+	}
+}
+
 // @io
 func (ep *endpoint) close() {
-	ep.local.Shutdown(context.Background())
-	if ep.publisher != nil {
-		ep.publisher.Close()
+	if ep.stopPublish != nil {
+		ep.stopPublish()
 	}
+	ep.local.Shutdown(context.Background())
 }
 
 // @io

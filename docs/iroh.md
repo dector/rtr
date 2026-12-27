@@ -57,7 +57,7 @@ at "iroh://backend" via=server {
 
 Start the backend on the home server, then run `./rtr serve -m rtr.kdl` on both machines. On the laptop, run `curl http://localhost:8080/`. The provider forwards the original HTTP Host, path and query. The local listener is accessible to other local processes; binding `*:8080` would also let other machines use your identity through that listener.
 
-`public=#true` enables Iroh's n0 [address lookup](https://docs.iroh.computer/connecting/dns-address-lookup) and relay defaults. Iroh can use a direct path or carry encrypted traffic through a relay. Infrastructure can observe metadata such as endpoint IDs, IP addresses, timing and traffic volume. Connection success depends on network policy and service availability. Public lookup does **not** authorize access to any service.
+`public=#true` enables Iroh's n0 [address lookup](https://docs.iroh.computer/connecting/dns-address-lookup) and relay defaults. The pure-Go build publishes its connected relay, not its local IP addresses, and looks up peers through DNS and PKARR. Iroh can use a direct path or carry encrypted traffic through a relay. Infrastructure can observe metadata such as endpoint IDs, IP addresses, timing and traffic volume. Connection success depends on network policy and service availability. Public lookup does **not** authorize access to any service.
 
 ## Direct addresses without public infrastructure (default)
 
