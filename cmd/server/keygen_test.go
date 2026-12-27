@@ -1,15 +1,17 @@
-//go:build iroh && cgo && linux && (amd64 || arm64)
+//go:build iroh && (!cgo || (linux && (amd64 || arm64)))
 
 package main
 
 import (
 	"bytes"
+	"crypto/ed25519"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
-	iroh "git.coopcloud.tech/decentral1se/iroh-go"
 	"github.com/urfave/cli/v3"
 )
 
@@ -28,7 +30,7 @@ func TestKeygen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm() != 0600 || info.Size() != 32 {
+	if info.Size() != ed25519.SeedSize || (runtime.GOOS != "windows" && info.Mode().Perm() != 0600) {
 		t.Fatalf("unexpected key file: %v", info)
 	}
 	if err := run(); !errors.Is(err, os.ErrExist) {
@@ -38,11 +40,8 @@ func TestKeygen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	key, err := iroh.SecretKeyFromBytes(data)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if output.String() != key.Public().String()+"\n" {
+	pub := ed25519.NewKeyFromSeed(data).Public()
+	if output.String() != fmt.Sprintf("%x\n", pub) {
 		t.Fatal("expected only the endpoint ID")
 	}
 }

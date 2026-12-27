@@ -1,21 +1,23 @@
-//go:build iroh && cgo && linux && (amd64 || arm64)
+//go:build iroh && (!cgo || (linux && (amd64 || arm64)))
 
 package proxy
 
 import (
+	"bufio"
+	"context"
+	"crypto/ed25519"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
-
-	iroh "git.coopcloud.tech/decentral1se/iroh-go"
 
 	"rtr/internal/manifest"
 	"rtr/internal/tunnel"
@@ -24,12 +26,15 @@ import (
 // @io
 func testKey(t *testing.T) (path, id string) {
 	t.Helper()
-	key := iroh.SecretKeyGenerate()
-	path = filepath.Join(t.TempDir(), "key")
-	if err := os.WriteFile(path, key.ToBytes(), 0600); err != nil {
+	pub, key, err := ed25519.GenerateKey(nil)
+	if err != nil {
 		t.Fatal(err)
 	}
-	return path, key.Public().String()
+	path = filepath.Join(t.TempDir(), "key")
+	if err := os.WriteFile(path, key.Seed(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return path, fmt.Sprintf("%x", pub)
 }
 
 // @io
@@ -46,6 +51,49 @@ func TestIrohDuplicateKey(t *testing.T) {
 // different identities. Only the authenticated laptop endpoint is allowed.
 // @io
 func TestIrohHTTPAuthorization(t *testing.T) {
+	testIrohHTTPAuthorization(t, "")
+}
+
+// @io
+func TestIrohInterop(t *testing.T) {
+	binary := os.Getenv("RTR_IROH_PROVIDER")
+	if binary == "" {
+		t.Skip("set RTR_IROH_PROVIDER to an rtr binary built with the other backend")
+	}
+	testIrohHTTPAuthorization(t, binary)
+}
+
+// @io
+func startIrohProvider(t *testing.T, binary, config string) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "provider.kdl")
+	if err := os.WriteFile(path, []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	cmd := exec.CommandContext(ctx, binary, "serve", "-m", path)
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cancel(); cmd.Wait() })
+	logs := bufio.NewScanner(stderr)
+	for logs.Scan() {
+		t.Log(logs.Text())
+		if strings.Contains(logs.Text(), "proxy listening on server:iroh://api") {
+			return
+		}
+	}
+	t.Fatal("provider exited before listening")
+}
+
+// @io
+func testIrohHTTPAuthorization(t *testing.T, binary string) {
 	var calls atomic.Int32
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
@@ -68,12 +116,21 @@ func TestIrohHTTPAuthorization(t *testing.T) {
 	serverPath, serverID := testKey(t)
 	clientPath, clientID := testKey(t)
 	otherPath, otherID := testKey(t)
-	m, err := manifest.Parse(fmt.Sprintf(`iroh server port=%d {
+	providerConfig := fmt.Sprintf(`iroh server port=%d {
  key-file %q
  peer laptop %q
  peer other %q
 }
-iroh laptop {
+at "iroh://api" via=server {
+ allow laptop
+ proxy to=%q
+}
+`, port, serverPath, clientID, otherID, backend.Listener.Addr().String())
+	if binary != "" {
+		startIrohProvider(t, binary, providerConfig)
+		providerConfig = ""
+	}
+	m, err := manifest.Parse(providerConfig + fmt.Sprintf(`iroh laptop {
  key-file %q
  peer home %q { address "127.0.0.1:%d"; }
 }
@@ -81,14 +138,10 @@ iroh other {
  key-file %q
  peer home %q { address "127.0.0.1:%d"; }
 }
-at "iroh://api" via=server {
- allow laptop
- proxy to=%q
-}
 at :8080 {
  proxy to="iroh://home/api" via=laptop { host allowed.localhost; }
  proxy to="iroh://home/api" via=other { host denied.localhost; }
-}`, port, serverPath, clientID, otherID, clientPath, serverID, port, otherPath, serverID, port, backend.Listener.Addr().String()))
+}`, clientPath, serverID, port, otherPath, serverID, port))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,31 +153,33 @@ at :8080 {
 	defer transport.CloseIdleConnections()
 	routes := routeSet{base: transport, network: n}
 	defer routes.close()
-	provider, err := routes.bindProxy(t.Context(), m.Listeners[0])
-	if err != nil {
-		t.Fatal(err)
+	if binary == "" {
+		provider, err := routes.bindProxy(t.Context(), m.Listeners[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer provider.server.Close()
+		go provider.server.Serve(provider.listener)
 	}
-	defer provider.server.Close()
-	go provider.server.Serve(provider.listener)
-	consumer := httptest.NewServer(routes.newListenerHandler(m.Listeners[1].Proxies))
+	consumer := httptest.NewServer(routes.newListenerHandler(m.Listeners[len(m.Listeners)-1].Proxies))
 	defer consumer.Close()
 	client := consumer.Client()
 	client.Timeout = 8 * time.Second
 	payload := strings.Repeat("abcdefgh", 16384)
-	for _, host := range []string{"allowed.localhost", "denied.localhost", "allowed.localhost"} {
+	for i, host := range []string{"allowed.localhost", "denied.localhost", "allowed.localhost"} {
 		req, err := http.NewRequest("POST", consumer.URL+"/path?a=b", strings.NewReader(payload))
 		if err != nil {
-			t.Fatal(err)
+			t.Fatalf("%d %s: %v", i, host, err)
 		}
 		req.Host = host
 		resp, err := client.Do(req)
 		if err != nil {
-			t.Fatal(err)
+			t.Fatalf("%d %s: %v", i, host, err)
 		}
 		data, err := io.ReadAll(resp.Body)
 		resp.Body.Close()
 		if err != nil {
-			t.Fatal(err)
+			t.Fatalf("%d %s: %v", i, host, err)
 		}
 		if host == "denied.localhost" {
 			if resp.StatusCode != 502 {

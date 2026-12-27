@@ -1,13 +1,13 @@
-//go:build iroh && cgo && linux && (amd64 || arm64)
+//go:build iroh && (!cgo || (linux && (amd64 || arm64)))
 
 package main
 
 import (
 	"context"
+	"crypto/ed25519"
 	"fmt"
 	"os"
 
-	iroh "git.coopcloud.tech/decentral1se/iroh-go"
 	"github.com/urfave/cli/v3"
 )
 
@@ -27,12 +27,15 @@ func keygen(_ context.Context, cmd *cli.Command) error {
 		return fmt.Errorf("usage: rtr keygen FILE")
 	}
 	path := cmd.Args().First()
-	key := iroh.SecretKeyGenerate()
+	pub, key, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		return err
+	}
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		return err
 	}
-	_, err = file.Write(key.ToBytes())
+	_, err = file.Write(key.Seed())
 	if closeErr := file.Close(); err == nil {
 		err = closeErr
 	}
@@ -40,6 +43,6 @@ func keygen(_ context.Context, cmd *cli.Command) error {
 		os.Remove(path)
 		return err
 	}
-	_, err = fmt.Fprintln(cmd.Root().Writer, key.Public().String())
+	_, err = fmt.Fprintf(cmd.Root().Writer, "%x\n", pub)
 	return err
 }

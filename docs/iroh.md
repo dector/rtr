@@ -4,14 +4,25 @@ Forward `http://localhost:8080` on a laptop to `http://localhost:8090` on anothe
 
 ## Build and create identities
 
-The optional `iroh` build uses [iroh-go](https://docs.iroh.computer/languages/go), an experimental binding with prebuilt native libraries for Linux amd64 and arm64. Use a C compiler and cgo. No separate daemon or Rust toolchain is required. The ordinary build supports HTTP only.
+Build with `-tags iroh` to enable Iroh routes and `keygen`. Without the tag, `rtr` supports HTTP only. `CGO_ENABLED` selects the backend at build time:
 
 ```sh
+# Pure Go: no C compiler or native libraries needed.
+CGO_ENABLED=0 go build -tags iroh -o rtr ./cmd/server
+
+# Rust FFI: Linux amd64/arm64 only, requires a C compiler.
 CGO_ENABLED=1 go build -tags iroh -o rtr ./cmd/server
+```
+
+The pure Go build uses [tmc/go-iroh](https://github.com/tmc/go-iroh). The FFI build uses [iroh-go](https://docs.iroh.computer/languages/go) with prebuilt native libraries. Neither requires a daemon or Rust toolchain. On other platforms, explicitly set `CGO_ENABLED=0` for Iroh. With cgo enabled there is no fallback: unsupported targets build HTTP only.
+
+Both backends use the same manifests, keys, endpoint IDs, and `rtr/http/1` protocol. **Reuse your existing key** when switching builds. For a new identity:
+
+```sh
 ./rtr keygen personal.key
 ```
 
-Run `keygen` separately on **each machine**. It creates a new 32-byte private key (mode `0600`, no overwrite) and prints the 64-character hexadecimal public endpoint ID. Exchange only the printed IDs over a trusted channel. Keep the files private and out of version control. Paths are relative to the process working directory, not the manifest; use absolute paths for services. No `~` expansion.
+Run `keygen` separately on **each machine**. It creates a new 32-byte private key (mode `0600` on Unix, no overwrite) and prints the 64-character hexadecimal public endpoint ID. Exchange only the printed IDs over a trusted channel. Keep the files private and out of version control. Paths are relative to the process working directory, not the manifest; use absolute paths for services. No `~` expansion.
 
 ## Across the internet
 
@@ -99,3 +110,17 @@ at :8080 {
 - `at "iroh://SERVICE" via=NAME` exports only that service on that identity. Repeat `allow PEER` for each permitted peer. At least one is required. The check uses the authenticated remote ID, not the HTTP Host or headers. Declaring a `peer` alone does not grant access.
 - `proxy to="iroh://PEER/SERVICE" via=NAME` uses a separate HTTP connection pool per route. The provider chooses the actual backend. Unknown services and denied peers fail as upstream errors (`502`). A timeout may return `504`.
 - Bindings containing any Iroh route are manifest-only, including mixed listeners. Restart to change them. Ordinary HTTP bindings remain manageable through the [admin API](admin.md). Never forward the unauthenticated admin API.
+
+## Test both backends
+
+On Linux amd64/arm64 with a C compiler, run the shared tests plus both directions of the mixed-backend test:
+
+```sh
+dir=$(mktemp -d)
+CGO_ENABLED=0 go build -tags iroh -o "$dir/pure" ./cmd/server
+CGO_ENABLED=1 go build -tags iroh -o "$dir/ffi" ./cmd/server
+CGO_ENABLED=0 RTR_IROH_PROVIDER="$dir/ffi" go test -count=1 -tags iroh ./...
+CGO_ENABLED=1 RTR_IROH_PROVIDER="$dir/pure" go test -count=1 -tags iroh ./...
+```
+
+`TestIrohInterop` starts the specified provider binary and checks HTTP forwarding and peer authorization over loopback UDP. It skips when `RTR_IROH_PROVIDER` is unset. These tests do not contact public discovery or relay services.
