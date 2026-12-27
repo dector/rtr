@@ -17,6 +17,7 @@ import (
 	gonanoid "github.com/matoous/go-nanoid/v2"
 
 	"rtr/internal/manifest"
+	"rtr/internal/tunnel"
 )
 
 const uidAlphabet = "23456789abcdefghjkmnpqrstuvwxyz"
@@ -33,28 +34,39 @@ type liveBinding struct {
 }
 
 type bindingManager struct {
-	mu        sync.Mutex
-	stopped   bool
-	live      map[string]liveBinding
-	transport http.RoundTripper
-	serveErr  chan error
+	mu       sync.Mutex
+	stopped  bool
+	live     map[string]liveBinding
+	routes   *routeSet
+	serveErr chan error
 }
 
-// Run serves the configured proxies and optional admin API until canceled or a server fails.
-// @io
-func Run(ctx context.Context, m manifest.Manifest) (err error) {
-	transport := &http.Transport{
+// @pure
+func newTransport() *http.Transport {
+	return &http.Transport{
 		DialContext:           (&net.Dialer{Timeout: 5 * time.Second}).DialContext,
 		ResponseHeaderTimeout: 30 * time.Second,
 		IdleConnTimeout:       90 * time.Second,
 		ExpectContinueTimeout: time.Second,
 	}
+}
+
+// Run serves the configured proxies and optional admin API until canceled or a server fails.
+// @io
+func Run(ctx context.Context, m manifest.Manifest) (err error) {
+	network, err := tunnel.Open(m)
+	if err != nil {
+		return err
+	}
+	transport := newTransport()
+	routes := &routeSet{base: transport, network: network}
+	defer routes.close()
 	defer transport.CloseIdleConnections()
 
 	manager := &bindingManager{
-		live:      make(map[string]liveBinding),
-		transport: transport,
-		serveErr:  make(chan error, 1),
+		live:     make(map[string]liveBinding),
+		routes:   routes,
+		serveErr: make(chan error, 1),
 	}
 	var admin boundProxy
 	defer func() {
@@ -70,7 +82,7 @@ func Run(ctx context.Context, m manifest.Manifest) (err error) {
 		if err != nil {
 			return fmt.Errorf("generate binding UID: %w", err)
 		}
-		proxy, err := bindProxy(ctx, cfg, transport)
+		proxy, err := routes.bindProxy(ctx, cfg)
 		if err != nil {
 			return err
 		}
@@ -162,7 +174,9 @@ func (m *bindingManager) list() []bindingInfo {
 	defer m.mu.Unlock()
 	bindings := make([]bindingInfo, 0, len(m.live))
 	for _, binding := range m.live {
-		bindings = append(bindings, binding.bindingInfo)
+		if !binding.UsesIroh() {
+			bindings = append(bindings, binding.bindingInfo)
+		}
 	}
 	slices.SortFunc(bindings, func(a, b bindingInfo) int { return strings.Compare(a.Bind, b.Bind) })
 	return bindings
@@ -195,7 +209,7 @@ func (m *bindingManager) apply(ctx context.Context, changes []bindingChange) ([]
 			}
 		} else {
 			binding, ok := m.live[change.remove]
-			if !ok {
+			if !ok || binding.UsesIroh() {
 				return nil, newManageError(http.StatusNotFound, "binding UID not found").at(i)
 			}
 			bind = binding.Bind
@@ -223,7 +237,7 @@ func (m *bindingManager) apply(ctx context.Context, changes []bindingChange) ([]
 			log.Printf("generate binding UID: %v", err)
 			return nil, newManageError(http.StatusInternalServerError, "could not generate binding UID").at(i)
 		}
-		proxy, err := bindProxy(ctx, *change.add, m.transport)
+		proxy, err := m.routes.bindProxy(ctx, *change.add)
 		if err != nil {
 			if errors.Is(err, syscall.EADDRINUSE) {
 				return nil, newManageError(http.StatusConflict, err.Error()).at(i)

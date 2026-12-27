@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"rtr/internal/manifest"
+	"rtr/internal/tunnel"
 )
 
 const shutdownTimeout = 30 * time.Second
@@ -22,33 +23,65 @@ type boundProxy struct {
 	server   *http.Server
 }
 
-// bindProxy opens the socket without starting HTTP service.
+type routeSet struct {
+	base    http.RoundTripper
+	network tunnel.Network
+	tunnels []*http.Transport
+}
+
 // @io
-func bindProxy(ctx context.Context, cfg manifest.Listener, transport http.RoundTripper) (boundProxy, error) {
-	network := "tcp"
-	if strings.HasPrefix(cfg.Bind, "0.0.0.0:") {
-		// Go may otherwise use an IPv6 dual-stack socket for an IPv4 wildcard.
-		network = "tcp4"
+func (r *routeSet) proxy(p manifest.Proxy) *httputil.ReverseProxy {
+	if p.Via == "" {
+		return newReverseProxy(p.Upstream, r.base)
 	}
-	listener, err := (&net.ListenConfig{}).Listen(ctx, network, cfg.Bind)
-	if err != nil {
-		return boundProxy{}, fmt.Errorf("bind proxy on %s: %w", cfg.Bind, err)
+	// Keep connection pools isolated even for identical destinations on different identities.
+	t := newTransport()
+	t.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) { return r.network.Dial(ctx, p) }
+	r.tunnels = append(r.tunnels, t)
+	return newReverseProxy(p.Upstream, t)
+}
+
+// @io
+func (r *routeSet) close() {
+	for _, t := range r.tunnels {
+		t.CloseIdleConnections()
+	}
+	if r.network != nil {
+		r.network.Close()
+	}
+}
+
+// @io
+func (r *routeSet) bindProxy(ctx context.Context, cfg manifest.Listener) (boundProxy, error) {
+	var listener net.Listener
+	if cfg.Via != "" {
+		listener = r.network.Listener(cfg.Via, cfg.Bind)
+	} else {
+		network := "tcp"
+		if strings.HasPrefix(cfg.Bind, "0.0.0.0:") {
+			network = "tcp4"
+		}
+		var err error
+		listener, err = (&net.ListenConfig{}).Listen(ctx, network, cfg.Bind)
+		if err != nil {
+			return boundProxy{}, fmt.Errorf("bind proxy on %s: %w", cfg.Bind, err)
+		}
 	}
 	return boundProxy{listener: listener, server: &http.Server{
-		Handler:           newListenerHandler(cfg.Proxies, transport),
+		Handler:           r.newListenerHandler(cfg.Proxies),
 		ReadHeaderTimeout: 5 * time.Second,
 	}}, nil
 }
 
-// @pure
-func newListenerHandler(proxies []manifest.Proxy, transport http.RoundTripper) http.Handler {
+// @io
+func (r *routeSet) newListenerHandler(proxies []manifest.Proxy) http.Handler {
 	if len(proxies) == 1 && len(proxies[0].Hosts) == 0 {
-		return newReverseProxy(proxies[0].Upstream, transport)
+		return r.proxy(proxies[0])
 	}
 
 	byHost := make(map[string]*httputil.ReverseProxy)
 	for _, cfg := range proxies {
-		proxy := newReverseProxy(cfg.Upstream, transport)
+		proxy := r.proxy(cfg)
 		for _, host := range cfg.Hosts {
 			byHost[host] = proxy
 		}
@@ -69,6 +102,9 @@ func newListenerHandler(proxies []manifest.Proxy, transport http.RoundTripper) h
 // @pure
 func newReverseProxy(upstream string, transport http.RoundTripper) *httputil.ReverseProxy {
 	target := &url.URL{Scheme: "http", Host: upstream}
+	if strings.HasPrefix(upstream, manifest.IrohPrefix) {
+		target.Host = "iroh.invalid"
+	}
 	return &httputil.ReverseProxy{
 		Transport: transport,
 		Rewrite: func(r *httputil.ProxyRequest) {

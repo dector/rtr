@@ -12,7 +12,7 @@ at *:8051 {
 }
 ```
 
-Each `at` opens a separate HTTP listener at one bind address. Each `proxy` has a `to` property that selects its upstream. A single `proxy` without a `host` filter forwards every request on that listener. The original host, path, and query are forwarded.
+Each ordinary `at` opens a separate HTTP listener at one bind address. Each `proxy` has a `to` property that selects its upstream. A single `proxy` without a `host` filter forwards every request on that listener. The original host, path, and query are forwarded.
 
 ## Hostname routing
 
@@ -45,9 +45,13 @@ Matches are exact, ignoring case and the request port. Wildcards are not support
 | `"127.0.0.1:8080"` | A quoted IPv4 address. |
 | `"[::1]:8080"` | A quoted, bracketed IPv6 address. |
 
-Use a decimal port from `1` to `65535`. Quote IP literals; hostnames and the shorthands above can be left unquoted. Upstream addresses are plain `host:port` values, not URLs: `rtr` uses HTTP and does not accept a scheme or path in `to`.
+Use a decimal port from `1` to `65535`. Quote IP literals; hostnames and the shorthands above can be left unquoted. TCP upstream addresses are plain `host:port` values, not URLs: `rtr` uses HTTP and does not accept a scheme or path in `to`.
 
 Inside a container, `localhost` means the container itself. To reach a different container, use its service name. To publish a proxy port through Docker, bind it to `*` inside the container.
+
+## Iroh routes
+
+The optional [Iroh build](iroh.md) also supports `iroh NAME` identities, `at "iroh://SERVICE"` exports and `proxy to="iroh://PEER/SERVICE"` destinations. Select an identity with `via=NAME`. Public discovery and relays are **off by default**. See the [two-machine setup](iroh.md) for keys, direct addresses and `allow` rules.
 
 ## Admin API
 
@@ -61,7 +65,7 @@ The API is off by default. You can also disable it explicitly with `admin on=#fa
 
 The admin API listens separately on `127.0.0.1`, even when the manifest contains no `at` blocks. It has no authentication; do not expose it through a proxy, tunnel, or port forward.
 
-The manifest is the starting snapshot. The [Admin API](admin.md) can add and remove live bindings, including bindings from the manifest, without rewriting the file. Restarting restores the bindings in the manifest.
+The manifest is the starting snapshot. The [Admin API](admin.md) can add and remove ordinary HTTP bindings, including those from the manifest, without rewriting the file. Restarting restores the bindings in the manifest.
 
 ## Validation and startup
 

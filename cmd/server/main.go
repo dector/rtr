@@ -14,6 +14,8 @@ import (
 	"rtr/internal/proxy"
 )
 
+var optionalCommands []*cli.Command
+
 func main() {
 	cmd := &cli.Command{
 		Name:  "rtr",
@@ -34,6 +36,7 @@ func main() {
 			},
 		},
 	}
+	cmd.Commands = append(cmd.Commands, optionalCommands...)
 	if err := cmd.Run(context.Background(), os.Args); err != nil {
 		log.Fatal(err)
 	}

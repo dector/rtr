@@ -12,8 +12,9 @@ import (
 
 // Manifest describes the HTTP listeners and their upstreams.
 type Manifest struct {
-	Listeners []Listener
-	Admin     Admin
+	Identities map[string]Identity
+	Listeners  []Listener
+	Admin      Admin
 }
 
 // Admin configures the optional loopback management server.
@@ -24,12 +25,15 @@ type Admin struct {
 
 // Listener serves one or more proxies on a normalized bind address.
 type Listener struct {
-	Bind    string  `json:"bind"`
-	Proxies []Proxy `json:"proxies"`
+	Via     string   `json:"-"`
+	Allow   []string `json:"-"`
+	Bind    string   `json:"bind"`
+	Proxies []Proxy  `json:"proxies"`
 }
 
 // Proxy forwards to an HTTP upstream, optionally filtering by hostname.
 type Proxy struct {
+	Via      string   `json:"-"`
 	Upstream string   `json:"to"`
 	Hosts    []string `json:"hosts,omitempty"`
 }
@@ -43,9 +47,19 @@ func Parse(input string) (Manifest, error) {
 	}
 
 	var m Manifest
-	seen := make(map[string]bool)
+	for i, n := range doc.Nodes {
+		if n.Name == "iroh" {
+			if err := m.addIdentity(n); err != nil {
+				return Manifest{}, fmt.Errorf("manifest node %d: %w", i+1, err)
+			}
+		}
+	}
+	seen := make(map[[2]string]bool)
 	adminSeen := false
 	for i, node := range doc.Nodes {
+		if node.Name == "iroh" {
+			continue
+		}
 		if node.Name == "admin" {
 			if adminSeen {
 				return Manifest{}, fmt.Errorf("manifest node %d: duplicate admin node", i+1)
@@ -57,14 +71,15 @@ func Parse(input string) (Manifest, error) {
 			adminSeen = true
 			continue
 		}
-		listener, err := parseListener(node)
+		listener, err := parseListener(node, m.Identities)
 		if err != nil {
 			return Manifest{}, fmt.Errorf("manifest node %d: %w", i+1, err)
 		}
-		if seen[listener.Bind] {
+		key := [2]string{listener.Via, listener.Bind}
+		if seen[key] {
 			return Manifest{}, fmt.Errorf("manifest node %d: duplicate bind address %q", i+1, listener.Bind)
 		}
-		seen[listener.Bind] = true
+		seen[key] = true
 		m.Listeners = append(m.Listeners, listener)
 	}
 	return m, nil
@@ -102,28 +117,49 @@ func parseAdmin(node kdly.Node) (Admin, error) {
 }
 
 // @pure
-func parseListener(node kdly.Node) (Listener, error) {
+func parseListener(node kdly.Node, ids map[string]Identity) (Listener, error) {
 	if node.Name != "at" {
 		return Listener{}, fmt.Errorf("expected at block, got %q", node.Name)
 	}
-	if len(node.Arguments) != 1 || node.Arguments[0].Type != kdly.ValueTypeString || len(node.Properties) != 0 {
-		return Listener{}, fmt.Errorf("at requires one bind address and no properties")
+	if len(node.Arguments) != 1 || node.Arguments[0].Type != kdly.ValueTypeString {
+		return Listener{}, fmt.Errorf("at requires one bind address")
 	}
 	listener := Listener{Bind: node.Arguments[0].Value}
+	for _, p := range node.Properties {
+		if p.Key != "via" || listener.Via != "" || p.Value.Type != kdly.ValueTypeString || !validName(p.Value.Value) {
+			return Listener{}, fmt.Errorf("at accepts only one via identity")
+		}
+		listener.Via = p.Value.Value
+	}
 	for _, child := range node.Children {
+		if child.Name == "allow" && singleString(child) {
+			listener.Allow = append(listener.Allow, child.Arguments[0].Value)
+			continue
+		}
 		proxy, err := parseProxy(child)
 		if err != nil {
 			return Listener{}, fmt.Errorf("at %s: %w", listener.Bind, err)
 		}
 		listener.Proxies = append(listener.Proxies, proxy)
 	}
-	return NormalizeListener(listener)
+	if err := listener.resolveIroh(ids); err != nil {
+		return Listener{}, err
+	}
+	return normalizeListener(listener)
 }
 
 // NormalizeListener validates and normalizes a binding without modifying the input.
 // @pure
 func NormalizeListener(cfg Listener) (Listener, error) {
-	bind, err := normalizeAddress(cfg.Bind, true)
+	if cfg.UsesIroh() || len(cfg.Allow) > 0 {
+		return Listener{}, fmt.Errorf("iroh routes are manifest-only")
+	}
+	return normalizeListener(cfg)
+}
+
+// @pure
+func normalizeListener(cfg Listener) (Listener, error) {
+	bind, err := routeAddress(cfg.Bind, cfg.Via, true)
 	if err != nil {
 		return Listener{}, fmt.Errorf("at: %w", err)
 	}
@@ -131,17 +167,17 @@ func NormalizeListener(cfg Listener) (Listener, error) {
 		return Listener{}, fmt.Errorf("at %s requires at least one proxy", bind)
 	}
 
-	listener := Listener{Bind: bind, Proxies: make([]Proxy, 0, len(cfg.Proxies))}
+	listener := Listener{Via: cfg.Via, Allow: cfg.Allow, Bind: bind, Proxies: make([]Proxy, 0, len(cfg.Proxies))}
 	seen := make(map[string]bool)
 	for _, proxy := range cfg.Proxies {
-		upstream, err := normalizeAddress(proxy.Upstream, false)
+		upstream, err := routeAddress(proxy.Upstream, proxy.Via, false)
 		if err != nil {
 			return Listener{}, fmt.Errorf("at %s: proxy to: %w", bind, err)
 		}
 		if len(cfg.Proxies) > 1 && len(proxy.Hosts) == 0 {
 			return Listener{}, fmt.Errorf("at %s: an unfiltered proxy must be the only proxy on its listener", bind)
 		}
-		normalized := Proxy{Upstream: upstream}
+		normalized := Proxy{Via: proxy.Via, Upstream: upstream}
 		for _, host := range proxy.Hosts {
 			if !validHostname(host) {
 				return Listener{}, fmt.Errorf("at %s: invalid proxy host %q", bind, host)
@@ -163,11 +199,23 @@ func parseProxy(node kdly.Node) (Proxy, error) {
 	if node.Name != "proxy" {
 		return Proxy{}, fmt.Errorf("expected proxy, got %q", node.Name)
 	}
-	if len(node.Arguments) != 0 || len(node.Properties) != 1 ||
-		node.Properties[0].Key != "to" || node.Properties[0].Value.Type != kdly.ValueTypeString {
-		return Proxy{}, fmt.Errorf("proxy requires only one to=host:port property")
+	var proxy Proxy
+	for _, p := range node.Properties {
+		if p.Value.Type != kdly.ValueTypeString || p.Value.Value == "" {
+			return Proxy{}, fmt.Errorf("invalid proxy property %q", p.Key)
+		}
+		switch {
+		case p.Key == "to" && proxy.Upstream == "":
+			proxy.Upstream = p.Value.Value
+		case p.Key == "via" && proxy.Via == "" && validName(p.Value.Value):
+			proxy.Via = p.Value.Value
+		default:
+			return Proxy{}, fmt.Errorf("invalid or duplicate proxy property %q", p.Key)
+		}
 	}
-	proxy := Proxy{Upstream: node.Properties[0].Value.Value}
+	if len(node.Arguments) != 0 || proxy.Upstream == "" {
+		return Proxy{}, fmt.Errorf("proxy requires one to property")
+	}
 	for _, filter := range node.Children {
 		if filter.Name != "host" {
 			return Proxy{}, fmt.Errorf("unknown proxy filter %q", filter.Name)
@@ -179,6 +227,15 @@ func parseProxy(node kdly.Node) (Proxy, error) {
 		proxy.Hosts = append(proxy.Hosts, filter.Arguments[0].Value)
 	}
 	return proxy, nil
+}
+
+// A nonempty via is assigned only after resolveIroh validates the URI and peers.
+// @pure
+func routeAddress(address, via string, bind bool) (string, error) {
+	if via != "" {
+		return address, nil
+	}
+	return normalizeAddress(address, bind)
 }
 
 // @pure

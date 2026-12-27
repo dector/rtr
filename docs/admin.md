@@ -8,7 +8,7 @@ admin on=#true port=1234
 
 The API listens on `127.0.0.1:1234`, separately from the proxy listeners. **It has no authentication. Do not expose it through a proxy, tunnel, or port forward.**
 
-A *binding* is one listening address and all its proxy routes—the equivalent of one `at` block. The manifest is the starting snapshot. You can remove a binding regardless of whether it came from the manifest or the API. Changes affect only the running process; restarting reloads the manifest and assigns new UIDs. UIDs are eight characters from `23456789abcdefghjkmnpqrstuvwxyz`.
+A *binding* is one listening address and all its proxy routes—the equivalent of one `at` block. The manifest is the starting snapshot. You can remove an ordinary HTTP binding regardless of whether it came from the manifest or the API. [Iroh](iroh.md) listeners and bindings with any Iroh upstream are manifest-only: the API cannot list, add or remove them. Changes affect only the running process; restarting reloads the manifest and assigns new UIDs. UIDs are eight characters from `23456789abcdefghjkmnpqrstuvwxyz`.
 
 ## List bindings
 

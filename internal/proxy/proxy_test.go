@@ -42,7 +42,7 @@ func TestListenerHandlerRoutesByHost(t *testing.T) {
 				upstreams = append(upstreams, r.URL.Host)
 				return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
 			})
-			handler := newListenerHandler(routes, transport)
+			handler := (&routeSet{base: transport}).newListenerHandler(routes)
 			req := httptest.NewRequest(http.MethodGet, "/", nil)
 			req.Host = tt.host
 			resp := httptest.NewRecorder()
@@ -207,5 +207,21 @@ func TestShutdownProxiesLetsActiveResponseFinish(t *testing.T) {
 		}
 	case <-ctx.Done():
 		t.Fatal("shutdown did not finish:", ctx.Err())
+	}
+}
+
+// @~io
+func TestAdminCannotManageIroh(t *testing.T) {
+	cfg := manifest.Listener{Bind: "localhost:8080", Proxies: []manifest.Proxy{{Via: "work", Upstream: "iroh://remote/api"}}}
+	manager := bindingManager{live: map[string]liveBinding{"id": {bindingInfo: bindingInfo{UID: "id", Listener: cfg}}}}
+	if len(manager.list()) != 0 {
+		t.Fatal("manifest-only route in admin list")
+	}
+	if _, err := manager.apply(t.Context(), []bindingChange{{remove: "id"}}); err == nil || err.Status != http.StatusNotFound {
+		t.Fatalf("remove: %v", err)
+	}
+	op := manageOperation{Op: "add", Bind: cfg.Bind, Proxies: []manifest.Proxy{{Upstream: "iroh://remote/api"}}}
+	if _, err := op.change(); err == nil {
+		t.Fatal("admin accepted iroh destination")
 	}
 }

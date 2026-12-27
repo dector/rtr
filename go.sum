@@ -1,5 +1,9 @@
+git.coopcloud.tech/decentral1se/iroh-go v0.0.0-20261117134334-4cc78b2f697a h1:zImKEsxyZ7hL7IvnFDbj2FyWPLVFv+sFXeT0Z3w+TjI=
+git.coopcloud.tech/decentral1se/iroh-go v0.0.0-20261117134334-4cc78b2f697a/go.mod h1:EV9+GnrDZcH6mP1D98Y6jkrq+FGl1/R4scXTFImbBsA=
 github.com/dector/kdly v0.0.0-20261213085454-19c2a92adb68 h1:eQap9ff3gQdhWYibpABN3LvhHv4EYjwTxJ97NmYfrAQ=
 github.com/dector/kdly v0.0.0-20261213085454-19c2a92adb68/go.mod h1:n9ZLHZSOO9AWOZmI7yyV+RCx6YEpENwe/k6Tnnr3ZVk=
+github.com/magiconair/properties v1.18.12 h1:sT9zQpvTB3B4gzrX0tmZNTEaGyg8Zw55MFYRE32Mr9I=
+github.com/magiconair/properties v1.18.12/go.mod h1:Dhd985XPs7jluiymwWYZ0G4Z61jb3vdS329zhj2hYo0=
 github.com/matoous/go-nanoid/v2 v2.1.0 h1:P64+dmq21hhWdtvZfEAofnvJULaRR1Yib0+PnU669bE=
 github.com/matoous/go-nanoid/v2 v2.1.0/go.mod h1:KlbGNQ+FhrUNIHUxZdL63t7tl4LaPkZNpUULS8H4uVM=
 github.com/stretchr/testify v1.12.1 h1:EuwCh5fleGS7H32xRwO3wRGT7DxrDhLAT6FF8MpWDWE=
@@ -8,3 +12,7 @@ github.com/urfave/cli/v3 v3.15.2 h1:fF/lW0hE84/lkmMLTybIPj7RcGmlJ0zAkkw1UNBe02k=
 github.com/urfave/cli/v3 v3.15.2/go.mod h1:46u8vEChwARuHoD5yXzYNOFNgcle005IZDuzevnAdvo=
 go.yaml.in/yaml/v3 v3.0.5 h1:N6y/pJk8buWs9NY5ERU2HSMfm+IuD/OtfdAnq6kESPw=
 go.yaml.in/yaml/v3 v3.0.5/go.mod h1:HVTZu1O7/Vkt2N+BFy8Zza+lnLsABggaTM2ZpNIGuKg=
+golang.org/x/sync v0.24.0 h1:iqiDrGoDgyuvAKrhLQthUEzU/R378N78gXbBjxed7oA=
+golang.org/x/sync v0.24.0/go.mod h1:sUUOizhqBxiL6pEWpqNLUiaJn1ShEbZ6BBqskPbjZm0=
+gomod.cblgh.org/jasmine-teehaus v0.0.3 h1:KXdEcJeAo7TqNq98UtPJ/OzmteVuaaoMWy7LK1wZMy4=
+gomod.cblgh.org/jasmine-teehaus v0.0.3/go.mod h1:kga45IfEn1aEX2VPxQ8yXA3VcqyDseTIdf68gpWQtrM=

@@ -21,3 +21,7 @@ PORT=8050 go run ./cmd/server serve
 ```
 
 Use `serve --help` to list options. Ctrl+C or SIGTERM starts graceful shutdown, giving active requests up to 30 seconds to finish.
+
+## `keygen FILE` (Iroh build only)
+
+Run `rtr keygen personal.key` to create a private key and print its public endpoint ID. Existing files are never overwritten. See [Iroh build instructions and examples](iroh.md).
