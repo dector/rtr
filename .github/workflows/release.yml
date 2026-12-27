@@ -1,0 +1,77 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+
+      - name: Build release archives
+        shell: bash
+        env:
+          CGO_ENABLED: '0'
+        run: |
+          if [[ ! "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
+            printf 'Invalid release tag: %s\n' "$GITHUB_REF_NAME" >&2
+            exit 1
+          fi
+
+          commit=$(git rev-parse HEAD)
+          built_at=$(date -u +'%Y-%m-%dT%H:%M:%SZ')
+          version="$GITHUB_REF_NAME - $commit - $built_at"
+          mkdir -p dist
+          build_dir=$(mktemp -d)
+          trap 'rm -rf "$build_dir"' EXIT
+
+          for os in linux darwin windows; do
+            for arch in amd64 arm64; do
+              binary=rtr
+              if [[ "$os" == windows ]]; then
+                binary=rtr.exe
+              fi
+
+              GOOS="$os" GOARCH="$arch" go build -trimpath -tags iroh \
+                -ldflags "-X 'main.version=$version'" -o "$build_dir/$binary" ./cmd/server
+
+              asset="rtr_${os}_${arch}"
+              if [[ "$os" == windows ]]; then
+                zip -j "dist/$asset.zip" "$build_dir/$binary"
+              else
+                tar -czf "dist/$asset.tar.gz" -C "$build_dir" "$binary"
+              fi
+            done
+          done
+
+          check_dir="$build_dir/version-check"
+          mkdir -p "$check_dir"
+          tar -xzf dist/rtr_linux_amd64.tar.gz -C "$check_dir"
+          actual_version=$("$check_dir/rtr" --version)
+          if [[ "$actual_version" != "$version" ]]; then
+            printf 'Release version mismatch: expected %s, got %s\n' "$version" "$actual_version" >&2
+            exit 1
+          fi
+
+      - name: Publish GitHub release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" \
+              --verify-tag --title "$GITHUB_REF_NAME" --generate-notes
+          fi

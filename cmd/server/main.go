@@ -16,10 +16,21 @@ import (
 
 var optionalCommands []*cli.Command
 
+// Release builds set version through the Go linker.
+var version = "dev"
+
+// @io
+func printVersion(cmd *cli.Command) {
+	_, _ = fmt.Fprintln(cmd.Root().Writer, cmd.Root().Version)
+}
+
+// @io
 func main() {
+	cli.VersionPrinter = printVersion
 	cmd := &cli.Command{
-		Name:  "rtr",
-		Usage: "Run the rtr HTTP server",
+		Name:    "rtr",
+		Usage:   "Run the rtr HTTP server",
+		Version: version,
 		Commands: []*cli.Command{
 			installCommand(),
 			{
