@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -110,6 +111,14 @@ func newReverseProxy(upstream string, transport http.RoundTripper) *httputil.Rev
 		Rewrite: func(r *httputil.ProxyRequest) {
 			r.SetURL(target)
 			r.Out.Host = r.In.Host
+			// The server may close the body before the transport's final
+			// Content-Length check. Return EOF without reading it again.
+			if body := r.Out.Body; body != nil && r.Out.ContentLength > 0 {
+				r.Out.Body = struct {
+					io.Reader
+					io.Closer
+				}{io.LimitReader(body, r.Out.ContentLength), body}
+			}
 			// The proxy does not inspect query parameters; let the upstream parse them.
 			r.Out.URL.RawQuery = r.In.URL.RawQuery
 			for name := range r.Out.Header {

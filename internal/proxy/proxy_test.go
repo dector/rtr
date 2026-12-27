@@ -1,12 +1,14 @@
 package proxy
 
 import (
+	"bufio"
 	"context"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -96,6 +98,32 @@ func TestReverseProxyForwardsOriginalRequest(t *testing.T) {
 	if want := host + "\n" + requestURI; string(body) != want {
 		t.Errorf("upstream received %q, want %q", body, want)
 	}
+}
+
+// @~io
+func TestReverseProxyFixedLengthBodyAfterServerClose(t *testing.T) {
+	req, err := http.ReadRequest(bufio.NewReader(strings.NewReader(
+		"POST / HTTP/1.1\r\nHost: example.com\r\nContent-Length: 4\r\n\r\ndata")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	transport := roundTripFunc(func(out *http.Request) (*http.Response, error) {
+		defer out.Body.Close()
+		var buf [4]byte
+		if _, err := io.ReadFull(out.Body, buf[:]); err != nil || string(buf[:]) != "data" {
+			t.Fatalf("forwarded body = %q, err = %v", buf, err)
+		}
+		// The server can close the body when the response starts, before
+		// the transport checks for bytes beyond Content-Length.
+		if err := req.Body.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if n, err := out.Body.Read(buf[:]); n != 0 || err != io.EOF {
+			t.Errorf("final read = (%d, %v), want (0, EOF)", n, err)
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+	})
+	newReverseProxy("app:8080", transport).ServeHTTP(httptest.NewRecorder(), req)
 }
 
 // @io
